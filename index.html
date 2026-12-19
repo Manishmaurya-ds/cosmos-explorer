@@ -531,16 +531,19 @@ composer.setPixelRatio(pixelRatio);
 composer.setSize(innerWidth, innerHeight);
 const renderPass = new RenderPass(scene, camera);
 composer.addPass(renderPass);
-const scrubPass = new ShaderPass({
-  uniforms: { tDiffuse: { value: null } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: renderer.capabilities.isWebGL2
-    ? 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); if (any(isnan(c)) || any(isinf(c))) c = vec4(0.0, 0.0, 0.0, 1.0); gl_FragColor = clamp(c, 0.0, 200.0); }'
-    : 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); bool bad = !(c.r < 1e6 && c.r > -1e6) || !(c.g < 1e6 && c.g > -1e6) || !(c.b < 1e6 && c.b > -1e6); gl_FragColor = bad ? vec4(0.0, 0.0, 0.0, 1.0) : clamp(c, 0.0, 200.0); }',
-});
-composer.addPass(scrubPass);
+
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.85, 0.55, 0.92);
 composer.addPass(bloom);
+// NaN / Inf guard inside the bloom's bright-pass (free: it already reads every pixel) — a single bad pixel can never smear into a black flash
+{
+  const m = bloom.materialHighPassFilter;
+  const guard = renderer.capabilities.isWebGL2
+    ? 'vec4 texel = texture2D( tDiffuse, vUv ); if (any(isnan(texel)) || any(isinf(texel))) texel = vec4(0.0); texel = min(texel, vec4(200.0));'
+    : 'vec4 texel = texture2D( tDiffuse, vUv ); if (!(texel.r < 1e6 && texel.r > -1e6) || !(texel.g < 1e6 && texel.g > -1e6) || !(texel.b < 1e6 && texel.b > -1e6)) texel = vec4(0.0);';
+  m.fragmentShader = m.fragmentShader.replace('vec4 texel = texture2D( tDiffuse, vUv );', guard);
+  m.needsUpdate = true;
+}
+const scrubPass = { enabled: false };
 composer.addPass(new OutputPass());
 const fxaaPass = new ShaderPass(FXAAShader);
 composer.addPass(fxaaPass);
@@ -2811,15 +2814,15 @@ function buildHelio() {
     vertexShader: `varying vec3 vN; varying vec3 vV; varying vec3 vP; void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vP = position; vN = normalize(mat3(modelMatrix) * normal); vV = normalize(cameraPosition - wp.xyz); gl_Position = projectionMatrix * viewMatrix * wp; }`,
     fragmentShader: `uniform vec3 uCol; uniform float uStr, uFade, uTime; varying vec3 vN; varying vec3 vV; varying vec3 vP;
       ${GLSL_NOISE}
-      void main(){ float f = clamp(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0); float n = fbm(vP * 0.006 + vec3(0.0, uTime * 0.01, 0.0), 4) * 0.5 + 0.5;
+      void main(){ float f = clamp(1.0 - abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0); float n = fbm(vP * 0.006 + vec3(0.0, uTime * 0.01, 0.0), 2) * 0.5 + 0.5;
         float a = pow(f, 2.4) * (0.55 + 0.9 * n) * uStr * uFade; gl_FragColor = vec4(uCol * a, 1.0); }`,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.FrontSide,
   });
   const shell = new THREE.Mesh(geo, mat('#7fa6ff', 0.3));
   const ts = new THREE.Mesh(new THREE.SphereGeometry(TS, 64, 32), mat('#b88bff', 0.1));
   ts.position.copy(n).multiplyScalar(-TS * 0.08);
   const g = new THREE.Group(); g.add(shell, ts); solarRoot.add(g);
-  craft.helio = { g, mats: [shell.material, ts.material] };
+  craft.helio = { g, mats: [shell.material, ts.material], shell, ts, RN, TS };
   registerBody({ id: 'heliopause', name: 'Heliopause · edge of the solar wind', kind: 'region', obj: (() => { const o = new THREE.Object3D(); o.position.copy(n).multiplyScalar(RN); g.add(o); return o; })(), radius: 4, viewDist: 1400, labelCls: 'region', noFocus: true,
     info: { name: 'The Heliosphere', type: 'Region · ≈ 120 AU', tag: 'The Bubble of the Sun', stats: { 'Termination shock': 'Voyager 1: 94 AU · Voyager 2: 84 AU', 'Heliopause': 'Voyager 1: 121 AU (2012) · Voyager 2: 119 AU (2018)', 'Shape': 'Blunt nose, long tail', 'Made by': 'The solar wind (≈ 400 km/s)', 'Outside': 'Interstellar space', 'Shown': 'Stylised scale' },
       points: ['The solar wind blows a bubble around the whole Solar System.', 'At the termination shock the wind suddenly slows below the speed of sound.', 'At the heliopause it meets the gas between the stars — interstellar space begins.', 'Only the two Voyagers have crossed it so far.'], l3: [['Heliopause', '≈ 120 AU'], ['Crossed', '2012 · 2018']] } });
@@ -2985,9 +2988,11 @@ function updateCraft(dt) {
     if (c.ring) c.ring.visible = state.showOrbits && (d.host ? bodyWorldPos(c.S.body, _cw).distanceTo(cp) < 14 : true);
     if (c.path) c.path.visible = state.showOrbits;
   }
-  const hf = smooth(380, 900, camD);
-  for (const m of craft.helio.mats) { m.uniforms.uFade.value = hf; m.uniforms.uTime.value = state.time; }
-  craft.helio.g.visible = hf > 0.002;
+  // the bubble is meant to be seen from outside: only draw it once the camera has left it (saves a lot of GPU time)
+  const H = craft.helio, hf = smooth(H.RN * 1.05, H.RN * 1.6, camD);
+  for (const m of H.mats) { m.uniforms.uFade.value = hf; m.uniforms.uTime.value = state.time; }
+  H.g.visible = hf > 0.002;
+  H.ts.visible = camD > H.TS * 1.1;
   const of = smooth(900, 1900, camD);
   craft.oort.material.uniforms.uFade.value = of; craft.oort.visible = of > 0.002;
   craft.oort.material.uniforms.uScale.value = lastPointScale;
@@ -3292,7 +3297,7 @@ void main(){
   vec3 V = normalize(cameraPosition - vWorldPos);
   float mu = clamp(dot(normalize(vWorldN), V), 0.0, 1.0);
   vec3 q = n * uGran + vec3(uSeed);
-  float g = fbm(q + vec3(0.0, uTime * 0.04, uTime * 0.03), ${IS_MOBILE ? 3 : 4});
+  float g = fbm(q + vec3(0.0, uTime * 0.04, uTime * 0.03), ${IS_MOBILE ? 2 : 3});
   float cells = 1.0 - worley(q * 2.2 + uTime * 0.02).x;
   float spot = smoothstep(0.62, 0.78, fbm(n * 2.0 + vec3(uSeed * 1.7), 3)) * 0.6;
   float lim = 0.22 + 0.78 * pow(mu, 0.75);
@@ -3591,12 +3596,12 @@ ${GLSL_NOISE}
 void main(){
   vec2 p = (vUv - 0.5) * 2.0; float r = length(p);
   vec3 q = vec3(p * 1.5, uSeed);
-  vec3 w = vec3(fbm(q + vec3(0.0, 0.0, uTime * 0.004), 4), fbm(q + 5.2, 4), 0.0);
-  float n = fbm(q + w * 1.3, ${IS_MOBILE ? 4 : 5}) * 0.5 + 0.5;
-  float fil = ridged(q * 2.3 + w * 0.9, 4);
+  vec3 w = vec3(fbm(q + vec3(0.0, 0.0, uTime * 0.004), 3), fbm(q + 5.2, 3), 0.0);
+  float n = fbm(q + w * 1.3, ${IS_MOBILE ? 3 : 4}) * 0.5 + 0.5;
+  float fil = ridged(q * 2.3 + w * 0.9, 3);
   float mask = 1.0 - smoothstep(0.12, 1.0, r + (n - 0.5) * 0.55);
   float core = exp(-r * r * 14.0);
-  float dust = smoothstep(0.58, 0.86, ridged(q * 1.3 + 7.0, 4)) * smoothstep(0.08, 0.45, r);
+  float dust = smoothstep(0.58, 0.86, ridged(q * 1.3 + 7.0, 3)) * smoothstep(0.08, 0.45, r);
   vec3 ha = vec3(1.0, 0.3, 0.36), o3 = vec3(0.28, 0.82, 0.78), warm = vec3(1.0, 0.68, 0.42);
   vec3 col = mix(ha, o3, (1.0 - smoothstep(0.12, 0.55, r)) * 0.65);
   col = mix(col, warm, fil * 0.3);
@@ -3607,7 +3612,7 @@ void main(){
 function buildOrionNebula(g, size) {
   const R = mulberry(77);
   stars.billboards = stars.billboards || [];
-  const layers = IS_MOBILE ? 3 : 5;
+  const layers = IS_MOBILE ? 3 : 4;
   for (let k = 0; k < layers; k++) {
     const m = new THREE.ShaderMaterial({ uniforms: { uTime: { value: 0 }, uSeed: { value: k * 3.7 + 1.3 }, uOp: { value: k === 0 ? 0.4 : 0.22 } }, vertexShader: BAKE_VS_UV, fragmentShader: NEB_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
     stars.mats.push(m);
@@ -3958,7 +3963,7 @@ function buildDeepTime() {
     uniforms: { uFade: { value: 0 }, uTime: { value: 0 } },
     vertexShader: `varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `uniform float uFade, uTime; varying vec3 vP; ${GLSL_NOISE}
-      void main(){ float n = fbm(vP * 6.0, 5) * 0.6 + fbm(vP * 22.0 + 3.0, 3) * 0.4; float t = n * 0.5 + 0.5;
+      void main(){ float n = fbm(vP * 6.0, 4) * 0.6 + fbm(vP * 22.0 + 3.0, 2) * 0.4; float t = n * 0.5 + 0.5;
         vec3 cold = vec3(0.12, 0.25, 0.75), mid = vec3(0.55, 0.42, 0.35), hot = vec3(1.0, 0.55, 0.18);
         vec3 c = t < 0.5 ? mix(cold, mid, t * 2.0) : mix(mid, hot, t * 2.0 - 1.0);
         gl_FragColor = vec4(c * (0.12 + 0.3 * t * t) * uFade, 1.0); }`,
@@ -5447,7 +5452,7 @@ function adaptQuality(dt) {
   if (fpsAcc < 2.5) return;
   const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
   if (quality !== 'auto' || document.hidden || calm > 0) { lowRuns = highRuns = 0; return; }
-  lowRuns = fps < 30 ? lowRuns + 1 : 0;
+  lowRuns = fps < (IS_MOBILE ? 30 : 40) ? lowRuns + 1 : 0;   // laptops feel laggy below ~40 fps
   highRuns = fps > 58 ? highRuns + 1 : 0;
   if (lowRuns >= 2 && pixelRatio > 0.75) { setPR(Math.max(0.75, pixelRatio - 0.25)); lowRuns = 0; calm = 8; }
   else if (highRuns >= 6 && pixelRatio < Q.maxPR && raises < 2 && !tour.active) { setPR(Math.min(Q.maxPR, pixelRatio + 0.25)); highRuns = 0; raises++; calm = 15; }
