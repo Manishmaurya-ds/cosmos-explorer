@@ -9,3 +9,6 @@ Files: index.html (the app) · audio/en + audio/hi (narration, English & Hinglis
 
 Note: open it through GitHub Pages (or any web server). Double-clicking index.html
 on your computer works, but without the real maps, spacecraft models and voice.
+
+
+Live at: https://manishmaurya-ds.github.io/cosmos-explorer/
