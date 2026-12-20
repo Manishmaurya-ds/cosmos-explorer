@@ -2771,7 +2771,7 @@ function buildCraft() {
         c.pathPts = pts;
         const tmp = new V3(); deepPos(def, tmp);
         const curve = new THREE.CatmullRomCurve3([...pts, pts[pts.length - 1].clone().lerp(tmp, 0.25), tmp.clone()], false, 'centripetal');
-        c.path = openPath(curve.getPoints(240), def.color, 0.55); solarRoot.add(c.path);
+        c.path = openPath(curve.getPoints(240), def.color, 0.38); solarRoot.add(c.path);
       }
     }
     if (def.glint) { c.glint = glintSprite(0xfff0d0, 0.01); c.holder.add(c.glint); }
@@ -2986,7 +2986,7 @@ function updateCraft(dt) {
       c.glint.visible = c.glint.material.opacity > 0.01;
     }
     if (c.ring) c.ring.visible = state.showOrbits && (d.host ? bodyWorldPos(c.S.body, _cw).distanceTo(cp) < 14 : true);
-    if (c.path) c.path.visible = state.showOrbits;
+    if (c.path) c.path.visible = state.showOrbits && (camD > 650 || focus === c.body || !!(focus && focus.nav && focus.nav.includes(c.body)));
   }
   // the bubble is meant to be seen from outside: only draw it once the camera has left it (saves a lot of GPU time)
   const H = craft.helio, hf = smooth(H.RN * 1.05, H.RN * 1.6, camD);
@@ -4632,7 +4632,7 @@ function updateLabels() {
         else if (b.kind === 'craft') {
           const c = b.craft.def;
           if (c.host) show = bodyWorldPos(b.parent, _lc).distanceTo(cp) < (c.l2 ? 60 : bodyById.earth.viewDist * 2.6) || focus === b || (focus && focus.nav && focus.nav.includes(b));
-          else if (c.deep) show = camD > 140 || focus === b || (focus && focus.nav && focus.nav.includes(b));
+          else if (c.deep) show = camD > 650 || focus === b || (focus && focus.nav && focus.nav.includes(b));
           else show = camD < 260 || focus === b;
         }
         if (rpx > 160) show = false;
@@ -5452,9 +5452,10 @@ function adaptQuality(dt) {
   if (fpsAcc < 2.5) return;
   const fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
   if (quality !== 'auto' || document.hidden || calm > 0) { lowRuns = highRuns = 0; return; }
-  lowRuns = fps < (IS_MOBILE ? 30 : 40) ? lowRuns + 1 : 0;   // laptops feel laggy below ~40 fps
+  lowRuns = fps < 30 ? lowRuns + 1 : 0;
   highRuns = fps > 58 ? highRuns + 1 : 0;
-  if (lowRuns >= 2 && pixelRatio > 0.75) { setPR(Math.max(0.75, pixelRatio - 0.25)); lowRuns = 0; calm = 8; }
+  const floor = IS_MOBILE ? 0.75 : Math.min(1, Q.maxPR);   // laptops never go below native sharpness
+  if (lowRuns >= 2 && pixelRatio > floor) { setPR(Math.max(floor, pixelRatio - 0.25)); lowRuns = 0; calm = 8; }
   else if (highRuns >= 6 && pixelRatio < Q.maxPR && raises < 2 && !tour.active) { setPR(Math.min(Q.maxPR, pixelRatio + 0.25)); highRuns = 0; raises++; calm = 15; }
 }
 function loop(now) {
